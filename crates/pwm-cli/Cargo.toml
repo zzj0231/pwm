@@ -1,0 +1,7 @@
+[package]
+name = "pwm-cli"
+version = { workspace = true}
+edition = { workspace = true}
+
+[dependencies]
+pwm-core = { path = "../pwm-core" }
