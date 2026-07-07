@@ -3,6 +3,11 @@
 `pwm` 是一个使用 Rust 构建的本地优先密码管理器项目。它的目标是让用户可以用自定义名称维护密码，并通过网站域名、App 名、设备名、Wi-Fi 名称等“适用位置”找回密码，避免浏览器默认密码管理器按网站名称合并、覆盖不同账号的问题。
 
 完整产品方案见：[docs/PRD/password-manager-plan.md](docs/PRD/password-manager-plan.md)。
+1 个月 MVP + Rust 学习计划见：[docs/PLAN/month-1-mvp-rust-learning-plan.md](docs/PLAN/month-1-mvp-rust-learning-plan.md)。
+第一周学习文档见：[docs/LEARNING/week-1-domain-model-and-memory-vault.md](docs/LEARNING/week-1-domain-model-and-memory-vault.md)。
+第二周学习文档见：[docs/LEARNING/week-2-vault-file-and-cli.md](docs/LEARNING/week-2-vault-file-and-cli.md)。
+第三周学习文档见：[docs/LEARNING/week-3-encryption-secure-input-and-clipboard.md](docs/LEARNING/week-3-encryption-secure-input-and-clipboard.md)。
+第四周学习文档见：[docs/LEARNING/week-4-mvp-polish-testing-and-api-boundaries.md](docs/LEARNING/week-4-mvp-polish-testing-and-api-boundaries.md)。
 
 ## 项目目标
 
