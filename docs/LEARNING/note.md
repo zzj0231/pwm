@@ -162,12 +162,6 @@ Filter {
 
 Rust 是一门需要实践才能建立直觉的语言。通过 Vec、切片和迭代器的链式调用，我能看到 Rust 如何把遍历、筛选和最终收集拆开，让惰性计算、内存分配和所有权流动更加显式；通过区分 &str 和 String，我开始理解“借用视图”和“拥有数据”的差别，以及函数签名如何表达是否分配、是否保存数据；通过定义 EntryId(String) 这样的 newtype，我能感受到 Rust 在领域建模上的优势：即使底层都是 String，也可以用类型把不同业务概念区分开，减少误用。
 
-# 第二周学到的 Rust 概念是什么？
-
-# 本周 pwm 完成的设计
-
-# 我以后容易忘的点是什么？
-
 Rust 没有前端那种以资源打包为核心的 webpack/Vite；Rust 用 Cargo + rustc 在编译期解析依赖和 feature，通过 feature 控制 crate 的可选代码是否参与编译。
 
 那比如像 js 压缩代码，ugly 之类的操作都是 rustc 再做吗？
@@ -192,3 +186,110 @@ Rust 最终通常不是发源码，而是编译成机器码二进制；
 
 Deserialize 和 Serialize 不是 struct，它们是 trait
 Serialize / Deserialize 是 serde 提供的 trait，表示一个类型具备“可序列化/可反序列化”的能力；#[derive(...)] 是让 Rust 自动帮你的 struct 实现这些 trait。
+
+# 第二周学到的 Rust 概念是什么？
+
+1. 错误处理
+2. 宏的概念: 在编译期帮你生成代码的代码。
+3. 返回类型 Result<T, E>
+4. 为枚举实现特征
+5. struct ： 数据 + 行为 (定义方法) rust 将数据和方法的定义分开，方法在 impl 块中实现然后绑定在这个类型上
+6. 路径引用: impl AsRef<Path>
+7. ？ 错误提前返回运算符
+8. clap 命令行解析库
+
+什么是宏？
+宏是在编译时展开。比如：
+println!("hello {}", name);
+println! 不是普通函数，后面有个 !，说明它是宏。编译器会先把它展开成更底层的打印代码，然后再编译。
+为什么需要宏: 它可以接受不固定数量的参数。普通函数参数数量通常是固定的，但宏可以处理这种“语法级别”的模式。
+
+#[derive(Debug, thiserror::Error)]
+这是 derive 宏。它会根据你的 enum/struct 自动生成实现代码。
+
+```js
+   #[derive(thiserror::Error)]
+   enum PwmError {
+    #[error("vault not found: {0}")]
+    VaultNotFound(String),
+   }
+
+   impl std::fmt::Display for PwmError {
+    // 根据 #[error(...)] 输出错误文本
+   }
+   impl std::error::Error for PwmError {}
+```
+
+前端类比的话，宏有点像 Babel 插件、TS transformer、Vue SFC 编译、React JSX 编译：你写的是一种更方便的语法，编译阶段把它变成普通代码。
+
+Rust 为什么将数据和方法分开设计
+主要是因为 Rust 不想走传统 OOP 的“class + 继承”路线，而是选择了更组合式、更明确的模型。
+
+```js
+ struct / enum  定义数据是什么
+ impl           给某个具体类型添加方法
+ trait          定义某种能力/接口
+
+ 第一，数据本身更纯粹。
+ 第二，Rust 不需要继承,Rust 更倾向于组合
+ 第三 普通方法、默认构造能力、序列化能力，都可以分别实现。这样库作者、宏、标准库 trait、第三方生态都能围绕同一个类型扩展能力。
+```
+
+什么是路径引用？
+
+```js
+init_vault("pwm.vault.json");
+init_vault(String::from("pwm.vault.json"));
+init_vault(std::path::Path::new "pwm.vault.json"());
+init_vault(std::path::PathBuf::from("pwm.vault.json"));
+
+必须能提供 fn as_ref(&self) -> &Path 的类
+
+&str
+String
+Path
+PathBuf
+&Path
+&PathBuf
+```
+
+? 是 try catch 的简写
+
+```js
+let vault: Vault = serde_json::from_str(&content)?;
+
+
+let vault: Vault = match serde_json::from_str(&content) {
+    Ok(vault) => vault,
+    Err(error) => return Err(error.into()),
+};
+```
+
+clap 命令行解析库
+
+1. 对于一个命令行来说，包括两部分： 全局参数、子命令、子命令采参数
+
+```rust
+#[derive(Debug, Parser)]
+#[command(name = "pwm")]
+#[command(about = "A local password manager")]
+ struct Cli {
+   #[arg(long, default_value = DEFAULT_VAULT_PATH)]   // long 表示是 --args 这是 cli 的全局参数
+   vault: PathBuf
+
+   #[command(subcommand)]
+    command: Command,           // 声明 cli 的子命令 用 struct
+ }
+
+```
+
+pwm [全局参数] <子命令> [子命令参数]
+全局参数影响整个程序运行
+子命令决定这次要做什么
+子命令参数只服务于这个子命令
+
+# 本周 pwm 完成的设计
+
+# 我以后容易忘的点是什么？
+
+1. 在 rust 中 struct 和 enum 好像是业务的基本组成单元，基本所有库 mod 下面都是用 struct 来组织
