@@ -9,7 +9,7 @@
 - 设计加密 vault envelope。
 - 使用 `Argon2id` 从主密码派生 32 字节加密 key。
 - 使用 `XChaCha20-Poly1305` 加密和解密 vault JSON。
-- 使用 `rpassword` 隐藏输入主密码。
+- 支持主密码输入显示模式：明文、星号掩码、完全隐藏。
 - 实现 `show` 和 `copy` 命令。
 - 使用 `arboard` 复制密码，并在延迟后清空剪贴板。
 
@@ -92,24 +92,29 @@ pwm-cli
 - `serde` 如何序列化二进制数据。
 - 为什么 nonce 需要每次加密唯一。
 - 为什么 salt 需要随机生成并保存。
-- CLI 中如何隐藏输入主密码。
+- CLI 中如何读取主密码，以及明文、掩码、隐藏三种输入体验的取舍。
 - 敏感数据为什么要避免日志、panic 和调试输出。
 
 ## 5. 第一步：添加依赖
 
 延续第二周的 workspace 依赖管理方式：版本和 feature 统一放在根 `Cargo.toml`，具体 crate 只声明自己实际使用的依赖。
 
-在根 `Cargo.toml` 的 `[workspace.dependencies]` 里追加：
+在这个项目里，推荐直接把第三方依赖登记在根 `Cargo.toml` 的 `[workspace.dependencies]`。这样版本只维护一份，子 crate 只写 `workspace = true`：
 
 ```toml
 argon2 = "0.5"
 arboard = "3"
 base64 = "0.22"
 chacha20poly1305 = { version = "0.10", features = ["std"] }
+crossterm = "0.29.0"
 rand_core = { version = "0.6", features = ["getrandom"] }
 rpassword = "7"
 zeroize = "1"
 ```
+
+说明：`cargo add -p pwm-core ...` 会把依赖加到具体子包里，不符合这里“根目录统一管理版本”的目标。你当前 Cargo 版本也没有直接把依赖写入 `[workspace.dependencies]` 的 `cargo add` 参数，所以这里手动维护根 `Cargo.toml` 更清楚。
+
+然后让具体 crate 只声明自己实际使用的 workspace 依赖。
 
 `crates/pwm-core/Cargo.toml`：
 
@@ -131,6 +136,7 @@ zeroize = { workspace = true }
 [dependencies]
 arboard = { workspace = true }
 clap = { workspace = true }
+crossterm = { workspace = true }
 pwm-core = { path = "../pwm-core" }
 rpassword = { workspace = true }
 ```
@@ -142,7 +148,8 @@ rpassword = { workspace = true }
 - `chacha20poly1305` 负责 AEAD 加密。
 - `rand_core` 负责系统随机数。
 - `base64` 用来把 salt、nonce、ciphertext 放进 JSON。
-- `rpassword` 用来隐藏主密码输入。
+- `crossterm` 用来实现输入时显示 `*` 的掩码模式。
+- `rpassword` 用来实现完全不回显的隐藏模式。
 - `arboard` 用来操作系统剪贴板。
 
 ## 6. 第二步：扩展错误类型
@@ -178,8 +185,14 @@ pub enum PwmError {
     #[error("base64 error")]
     Base64(#[from] base64::DecodeError),
 
-    #[error("argon2 error")]
-    Argon2(#[from] argon2::Error),
+    #[error("argon2 error: {0}")]
+    Argon2(argon2::Error),
+}
+
+impl From<argon2::Error> for PwmError {
+    fn from(error: argon2::Error) -> Self {
+        Self::Argon2(error)
+    }
 }
 
 pub type PwmResult<T> = Result<T, PwmError>;
@@ -189,6 +202,7 @@ pub type PwmResult<T> = Result<T, PwmError>;
 
 - 不要把错误密码和 vault 损坏区分得太细。对用户可以统一提示“无法解锁”。
 - 不要在错误信息里带上主密码、secret 或明文 vault。
+- `argon2::Error` 没有实现 `std::error::Error`，不能写成 `Argon2(#[from] argon2::Error)`；这里手写 `From<argon2::Error>`，仍然可以在调用 `Argon2::hash_password_into(...)` 时使用 `?`。
 
 ## 7. 第三步：设计加密 envelope
 
@@ -437,18 +451,98 @@ pub const APP_NAME: &str = "pwm";
 
 ## 11. 第七步：CLI 输入主密码
 
-目标：所有需要读取 vault 的命令都要求输入主密码。
+目标：
 
-建议辅助函数：
+- 所有需要读取 vault 的命令都要求输入主密码。
+- `init` 初始化新 vault 时要求输入两次，避免手误。
+- 普通命令只输入一次。
+- 密码显示方式做成可配置：默认明文显示，后续配置文件可以切到星号掩码或完全隐藏。
+
+先给 CLI 增加一个全局参数：
 
 ```rust
-fn ask_master_password() -> pwm_core::PwmResult<String> {
-    let password = rpassword::prompt_password("Master password: ")?;
-    Ok(password)
+#[arg(long, value_enum, default_value = "visible")]
+password_display: PasswordDisplayMode,
+```
+
+建议显示模式：
+
+```rust
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum PasswordDisplayMode {
+    Visible,
+    Masked,
+    Hidden,
 }
 ```
 
-如果 `PwmError` 还没有支持 `rpassword` 的错误，你可以先在 `main()` 里返回 `Result<(), Box<dyn std::error::Error>>`，等第 4 周再统一 CLI 错误。
+含义：
+
+- `visible`：显示真实输入，适合学习和调试。
+- `masked`：显示 `*`，不显示真实密码，但会暴露密码长度。
+- `hidden`：完全不回显，连长度也不暴露。
+
+建议辅助函数分两层：业务入口区分“是否确认”，底层根据显示模式读取密码。
+
+```rust
+#[derive(Debug, Clone, Copy)]
+struct PasswordPromptOptions {
+    display: PasswordDisplayMode,
+    confirm: bool,
+}
+
+impl Default for PasswordPromptOptions {
+    fn default() -> Self {
+        Self {
+            display: PasswordDisplayMode::Visible,
+            confirm: false,
+        }
+    }
+}
+
+fn ask_master_password(
+    display: PasswordDisplayMode,
+) -> Result<String, Box<dyn std::error::Error>> {
+    ask_password(PasswordPromptOptions {
+        display,
+        ..PasswordPromptOptions::default()
+    })
+}
+
+fn ask_new_master_password(
+    display: PasswordDisplayMode,
+) -> Result<String, Box<dyn std::error::Error>> {
+    ask_password(PasswordPromptOptions {
+        display,
+        confirm: true,
+        ..PasswordPromptOptions::default()
+    })
+}
+```
+
+底层读取可以按模式分发：
+
+```rust
+fn read_password(
+    prompt: &str,
+    display: PasswordDisplayMode,
+) -> Result<String, Box<dyn std::error::Error>> {
+    match display {
+        PasswordDisplayMode::Visible => read_visible_password(prompt),
+        PasswordDisplayMode::Masked => read_masked_password(prompt),
+        PasswordDisplayMode::Hidden => Ok(rpassword::prompt_password(prompt)?),
+    }
+}
+```
+
+其中 `masked` 不能靠 `rpassword::prompt_password` 实现，因为它是完全不回显。要显示 `*`，需要用 `crossterm` 逐个读取按键：普通字符加入密码并打印 `*`，Backspace 删除一个字符并擦掉一个 `*`，Enter 结束输入。
+
+然后在 `main()` 里先取出显示模式：
+
+```rust
+let cli = Cli::parse();
+let password_display = cli.password_display;
+```
 
 更推荐的边界：
 
@@ -461,6 +555,103 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 ```
 
 这样 `pwm-core` 仍然保持纯净，CLI 自己处理用户输入相关错误。
+
+接下来把 `main.rs` 里第二周留下的明文 vault 调用替换成加密版本。核心变化是：
+
+- `init_vault` 改成 `init_encrypted_vault`。
+- `load_vault` 改成 `load_encrypted_vault`。
+- `save_vault` 改成 `save_encrypted_vault`。
+- 需要读取或写入 vault 的命令，都先询问主密码。
+
+先确认 import 使用的是加密 storage 函数：
+
+```rust
+use pwm_core::{
+    init_encrypted_vault, load_encrypted_vault, save_encrypted_vault,
+    Location, PasswordEntry, Secret,
+};
+```
+
+然后把 `match cli.command` 里的旧逻辑改成：
+
+```rust
+match cli.command {
+    Command::Init => {
+        let master_password = ask_new_master_password(password_display)?;
+        init_encrypted_vault(&cli.vault, &master_password)?;
+        println!("Vault initialized successfully");
+    }
+
+    Command::Add {
+        title,
+        secret,
+        location_kind,
+        location,
+        tag,
+        note,
+    } => {
+        let master_password = ask_master_password(password_display)?;
+        let mut vault = load_encrypted_vault(&cli.vault, &master_password)?;
+
+        let entry = PasswordEntry::new(
+            title,
+            Secret::new(secret),
+            vec![to_location(location_kind, location)],
+            tag,
+            note,
+        );
+
+        println!("Added entry: {}", entry.title);
+
+        vault.add_entry(entry);
+        save_encrypted_vault(&cli.vault, &vault, &master_password)?;
+    }
+
+    Command::List => {
+        let master_password = ask_master_password(password_display)?;
+        let vault = load_encrypted_vault(&cli.vault, &master_password)?;
+
+        for entry in vault.entries() {
+            println!("- {}", entry.title);
+        }
+    }
+
+    Command::Search { keyword } => {
+        let master_password = ask_master_password(password_display)?;
+        let vault = load_encrypted_vault(&cli.vault, &master_password)?;
+
+        for entry in vault.search(&keyword) {
+            println!("- {}", entry.title);
+        }
+    }
+
+    Command::Match { location } => {
+        let master_password = ask_master_password(password_display)?;
+        let vault = load_encrypted_vault(&cli.vault, &master_password)?;
+
+        for entry in vault.match_location(&location) {
+            println!("- {}", entry.title);
+        }
+    }
+
+    Command::Show { title } => {
+        let master_password = ask_master_password(password_display)?;
+        let vault = load_encrypted_vault(&cli.vault, &master_password)?;
+
+        let matches = vault.search(&title);
+        if matches.is_empty() {
+            println!("No entry found: {title}");
+            return Ok(());
+        }
+
+        for entry in matches {
+            println!("Title: {}", entry.title);
+            println!("Secret: {}", entry.secret.expose());
+            println!("Tags: {}", entry.tags.join(", "));
+        }
+    }
+}
+```
 
 ## 12. 第八步：新增 show 命令
 
@@ -478,7 +669,7 @@ Show {
 
 ```rust
 Command::Show { title } => {
-    let master_password = ask_master_password()?;
+    let master_password = ask_master_password(password_display)?;
     let vault = load_encrypted_vault(&cli.vault, &master_password)?;
 
     let matches = vault.search(&title);
@@ -522,11 +713,28 @@ fn copy_secret(secret: &str, clear_after_secs: u64) -> Result<(), Box<dyn std::e
     println!("Secret copied. Clipboard will be cleared in {clear_after_secs} seconds.");
     thread::sleep(Duration::from_secs(clear_after_secs));
 
-    let mut clipboard = arboard::Clipboard::new()?;
     clipboard.clear()?;
     println!("Clipboard cleared.");
 
     Ok(())
+}
+```
+
+建议逻辑：
+
+```rust
+Command::Copy { title, clear_after } => {
+    let master_password = ask_master_password(password_display)?;
+    let vault = load_encrypted_vault(&cli.vault, &master_password)?;
+
+    let matches = vault.search(&title);
+    if matches.is_empty() {
+        println!("No entry found: {title}");
+        return Ok(());
+    }
+
+    let entry = matches[0];
+    copy_secret(entry.secret.expose(), clear_after)?;
 }
 ```
 
@@ -535,6 +743,7 @@ fn copy_secret(secret: &str, clear_after_secs: u64) -> Result<(), Box<dyn std::e
 - 这会阻塞当前 CLI 进程。
 - 对 MVP 可以接受。
 - 后续桌面端可以改为后台 timer。
+- 如果 `search` 匹配到多个 entry，MVP 先复制第一个；后续可以新增按 `id` 复制，或让 `copy` 使用精确标题匹配。
 
 ## 14. 第十步：手动验收
 
@@ -542,6 +751,18 @@ fn copy_secret(secret: &str, clear_after_secs: u64) -> Result<(), Box<dyn std::e
 
 ```bash
 cargo run -p pwm-cli -- init
+```
+
+如果想测试星号掩码输入：
+
+```bash
+cargo run -p pwm-cli -- --password-display masked init
+```
+
+如果想测试完全不回显：
+
+```bash
+cargo run -p pwm-cli -- --password-display hidden list
 ```
 
 添加 GitHub 私人账号：

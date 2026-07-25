@@ -3,6 +3,13 @@ name = "pwm-cli"
 version = { workspace = true}
 edition = { workspace = true}
 
+[[bin]]
+name = "pwm"
+path = "src/main.rs"
+
 [dependencies]
+arboard = { workspace = true }
 clap = { workspace = true }
+crossterm = { workspace = true }
 pwm-core = { path = "../pwm-core" }
+rpassword = { workspace = true }

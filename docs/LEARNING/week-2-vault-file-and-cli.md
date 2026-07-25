@@ -74,7 +74,7 @@ pwm-cli -> serde_json -> vault file
 我的初始答案：
 
 - 第二周不做加密，第三周再做。
-- 默认先用当前目录下的 `pwm.vault.json`，方便学习和调试。
+- 默认先用当前目录下的 `pwm.vault.json`，方便学习和调试；第 4 周再补配置文件，让 CLI 可以自动读取固定 vault 路径。
 - `add` 第二周可以先用命令参数，交互式引导可以随后增强。
 - `created_at` 和 `updated_at` 第二周就应该加，为未来同步做准备。
 - 推荐使用 `thiserror`，能更早建立清晰错误边界。
@@ -182,11 +182,16 @@ pub enum PwmError {
     #[error("entry not found: {0}")]
     EntryNotFound(String),
 
+    #[error("invalid vault format: {0}")]
+    InvalidVaultFormat(String),
+
     #[error("io error")]
     Io(#[from] io::Error),
 
     #[error("json error")]
     Json(#[from] serde_json::Error),
+
+
 }
 
 pub type PwmResult<T> = Result<T, PwmError>;

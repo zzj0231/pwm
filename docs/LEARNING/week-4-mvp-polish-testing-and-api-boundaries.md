@@ -9,6 +9,7 @@
 - 补齐核心功能测试。
 - 整理 `pwm-core` 对外 API。
 - 让 `pwm-cli` 尽量只做输入输出和命令分发。
+- 增加 CLI 配置文件，支持设置默认 vault 路径。
 - 增加 CLI 使用文档。
 - 增加格式化、lint、测试的开发流程。
 - 完成一次完整 MVP 手动验收。
@@ -33,6 +34,7 @@
 - 文件读写是否只在 `storage.rs` 里？
 - 搜索、匹配是否有测试保护？
 - 错误信息是否会泄露 secret？
+- 默认 vault 路径是否还依赖当前工作目录？
 - README 和实际命令是否一致？
 
 然后我会在 `pwm-core` 里增加一个更高层的 API 模块，例如：
@@ -70,6 +72,7 @@ pwm-desktop -> pwm-core::service
 - CLI 直接调用 `storage.rs` 是否也可以？
 - 是否需要 integration tests？
 - 是否要现在引入 `clippy` 严格规则？
+- 是否要在 MVP 阶段支持配置文件？
 - 是否要把 `show` 默认隐藏？
 - 是否要现在写 `docs/USAGE.md`？
 - 是否需要把 vault 格式单独写文档？
@@ -80,6 +83,7 @@ pwm-desktop -> pwm-core::service
 - CLI 直接调用 `storage.rs` 在 MVP 能跑，但多端扩展会变乱。
 - 需要 integration tests，至少覆盖 CLI 外的核心流程。
 - `clippy` 先作为检查工具，不急着加一堆 deny 规则。
+- 需要支持配置文件；否则用户每次都要传 `--vault`，一旦运行目录变化就容易操作到错误 vault。
 - `show` 可以保留，但文档里提示优先使用 `copy`。
 - 需要写 `docs/USAGE.md`，否则一个月后你会忘记命令细节。
 - vault 格式建议写进 `docs/PRD` 或 `docs/USAGE.md` 的附录，先不用单独开很大文档。
@@ -95,6 +99,7 @@ pwm-desktop -> pwm-core::service
 - 如何用测试保护重构。
 - 如何阅读和处理 clippy 建议。
 - 如何写面向未来调用者的 Rust API。
+- 如何读取用户配置目录和 TOML 配置文件。
 
 ## 5. 第一步：整理 core API
 
@@ -322,7 +327,148 @@ Command::Copy { title, clear_after } => {
 
 这就是第 4 周最重要的重构：功能不一定变多，但边界更清楚。
 
-## 8. 第四步：补测试
+## 8. 第四步：增加 CLI 配置文件
+
+目标：让用户不用每次都显式传 `--vault`，也不用每次记住密码输入显示偏好，而是可以先配置一次默认 CLI 行为。
+
+建议行为：
+
+```text
+pwm config set-vault D:\private\pwm.vault.json
+pwm config set-password-display masked
+pwm list
+```
+
+vault 路径优先级建议：
+
+```text
+1. 命令行显式传入的 --vault
+2. 配置文件里的 vault_path
+3. 当前目录下的 pwm.vault.json
+```
+
+密码显示模式优先级建议：
+
+```text
+1. 命令行显式传入的 --password-display
+2. 配置文件里的 password_display
+3. 默认 visible
+```
+
+三种显示模式：
+
+```text
+visible: 显示真实输入，适合学习和调试
+masked: 显示 *，不显示真实密码，但暴露长度
+hidden: 完全不回显，连长度也不暴露
+```
+
+建议配置文件位置：
+
+```text
+Windows: %APPDATA%\pwm\config.toml
+macOS: ~/Library/Application Support/pwm/config.toml
+Linux: ~/.config/pwm/config.toml
+```
+
+不要自己手写这些平台路径，建议使用 `directories` crate。
+
+根 `Cargo.toml`：
+
+```toml
+[workspace.dependencies]
+directories = "5"
+toml = "0.8"
+```
+
+`crates/pwm-cli/Cargo.toml`：
+
+```toml
+[dependencies]
+directories = { workspace = true }
+serde = { workspace = true }
+toml = { workspace = true }
+```
+
+建议新增一个 CLI 本地模块：
+
+```text
+crates/pwm-cli/src/config.rs
+```
+
+它只处理 CLI 配置，不放进 `pwm-core`。原因是 vault 文件格式属于核心数据，CLI 配置属于用户入口偏好；未来桌面端可能有自己的设置系统。
+
+建议配置结构：
+
+```rust
+use std::path::PathBuf;
+
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+pub struct CliConfig {
+    pub vault_path: Option<PathBuf>,
+    pub password_display: Option<PasswordDisplay>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum PasswordDisplay {
+    Visible,
+    Masked,
+    Hidden,
+}
+```
+
+建议命令：
+
+```rust
+Config {
+    #[command(subcommand)]
+    command: ConfigCommand,
+}
+
+#[derive(Debug, Subcommand)]
+enum ConfigCommand {
+    SetVault {
+        path: PathBuf,
+    },
+    SetPasswordDisplay {
+        display: PasswordDisplay,
+    },
+    Show,
+}
+```
+
+建议把 `Cli` 里的 `vault` 改成可选：
+
+```rust
+#[arg(long)]
+vault: Option<PathBuf>,
+
+#[arg(long, value_enum)]
+password_display: Option<PasswordDisplayMode>,
+```
+
+然后在命令分发前解析最终 vault 路径和密码显示模式：
+
+```rust
+let vault_path = resolve_vault_path(cli.vault.as_ref())?;
+let password_display = resolve_password_display(cli.password_display)?;
+```
+
+这个改动的关键不是 TOML 本身，而是建立一个更真实的 CLI 使用体验：工作目录变化时，命令仍然能操作同一个 vault；不同用户也可以选择适合自己的密码输入体验。
+
+配置文件测试可以放在 CLI 层先做轻量测试，重点覆盖：
+
+- `--vault` 优先于配置文件。
+- 配置文件存在时能读取 `vault_path`。
+- 配置文件不存在时回退到 `pwm.vault.json`。
+- `--password-display` 优先于配置文件。
+- 配置文件能读取 `password_display = "masked"`。
+- 配置文件不存在时回退到默认 `visible`。
+
+## 9. 第五步：补测试
 
 测试分三层：
 
@@ -337,7 +483,7 @@ service tests
   测接近真实用户流程
 ```
 
-### 8.1 vault 测试
+### 9.1 vault 测试
 
 至少保留：
 
@@ -345,7 +491,7 @@ service tests
 - 同一个 location 可以匹配多个条目。
 - 搜索可以命中 title/tag/location。
 
-### 8.2 crypto 测试
+### 9.2 crypto 测试
 
 至少保留：
 
@@ -354,7 +500,7 @@ service tests
 - ciphertext 不包含明文 secret。
 - 不支持 version 会报错。
 
-### 8.3 service 测试
+### 9.3 service 测试
 
 建议新增 `crates/pwm-core/tests/service_flow.rs`。
 
@@ -429,7 +575,7 @@ fn test_vault_path(name: &str) -> std::path::PathBuf {
 tempfile = { workspace = true }
 ```
 
-## 9. 第五步：增加 docs/USAGE.md
+## 10. 第六步：增加 docs/USAGE.md
 
 目标：让 README 继续保持简洁，把具体命令放进 usage 文档。
 
@@ -447,6 +593,8 @@ docs/USAGE.md
 ## 初始化 vault
 
 ## 添加密码
+
+## 配置默认 vault 路径
 
 ## 列出密码
 
@@ -474,7 +622,16 @@ cargo run -p pwm-cli -- add `
   --tag "私人"
 ```
 
-## 10. 第六步：更新 README
+配置默认 vault 路径示例：
+
+```powershell
+cargo run -p pwm-cli -- config set-vault "D:\private\pwm.vault.json"
+cargo run -p pwm-cli -- config show
+```
+
+文档里要写清楚：`--vault` 仍然保留，用来临时覆盖配置文件。
+
+## 11. 第七步：更新 README
 
 README 只保留这些：
 
@@ -493,7 +650,7 @@ README 只保留这些：
 使用说明见：[docs/USAGE.md](docs/USAGE.md)
 ```
 
-## 11. 第七步：建立开发检查流程
+## 12. 第八步：建立开发检查流程
 
 本周固定使用这组命令：
 
@@ -514,7 +671,7 @@ cargo check --workspace
 
 不要为了通过 clippy 盲目改成你看不懂的写法。学习阶段的目标是理解，而不是写最短代码。
 
-## 12. 第八步：MVP 手动验收脚本
+## 13. 第九步：MVP 手动验收脚本
 
 建议用下面流程完整走一遍。
 
@@ -522,6 +679,13 @@ cargo check --workspace
 
 ```powershell
 Remove-Item .\pwm.vault.json -ErrorAction SilentlyContinue
+```
+
+配置默认 vault 路径：
+
+```powershell
+cargo run -p pwm-cli -- config set-vault ".\pwm.vault.json"
+cargo run -p pwm-cli -- config show
 ```
 
 初始化：
@@ -605,13 +769,18 @@ Select-String -Path .\pwm.vault.json -Pattern "private-secret","work-secret","12
 - `show "iPad 锁屏密码"` 能显示对应 secret。
 - `copy` 能复制 secret，并在延迟后清理剪贴板。
 - `Select-String` 不应该找到明文。
+- 不传 `--vault` 时，命令会使用配置文件里的 vault 路径。
+- `--password-display masked` 输入主密码时显示 `*`，不显示真实密码。
 
-## 13. 第九步：标注 MVP 已知限制
+## 14. 第十步：标注 MVP 已知限制
 
 建议在 `docs/USAGE.md` 或 README 中标注：
 
+- vault 路径优先级是 `--vault`、配置文件、当前目录默认文件。
+- 密码显示模式优先级是 `--password-display`、配置文件、默认 `visible`。
 - MVP 使用 title 查找条目，title 重复时可能不够精确。
 - `copy` 会清空剪贴板，不恢复原内容。
+- `masked` 模式会暴露密码长度；更安全但不友好的模式是 `hidden`。
 - 当前没有自动同步。
 - 当前没有浏览器自动填充。
 - 当前没有桌面 UI 和手机端。
@@ -619,7 +788,7 @@ Select-String -Path .\pwm.vault.json -Pattern "private-secret","work-secret","12
 
 这些不是失败，是 MVP 的边界。写清楚边界可以避免后续误用。
 
-## 14. 第十步：为多端预留 API 边界
+## 15. 第十一步：为多端预留 API 边界
 
 第 4 周结束时，`pwm-core` 应该提供这些稳定方向的函数：
 
@@ -650,7 +819,7 @@ Mobile bridge / FFI
 
 这就是本周重构的意义：不是为了好看，而是为了后续多端复用。
 
-## 15. 本周完成标准
+## 16. 本周完成标准
 
 你完成第四周后，应该能做到：
 
@@ -660,6 +829,8 @@ Mobile bridge / FFI
 - 解释 `pwm-core` 和 `pwm-cli` 的边界。
 - 解释为什么 `EntrySummary` 不包含 secret。
 - 解释为什么 `reveal_secret` 是敏感 API。
+- 解释 `--vault`、配置文件、默认路径的优先级。
+- 解释 `visible`、`masked`、`hidden` 三种主密码输入模式的取舍。
 - 独立修改 README 或 USAGE，而不影响核心代码。
 
 验收命令：
@@ -682,11 +853,13 @@ cargo run -p pwm-cli -- --help
 5. match github.com 返回多个候选项
 6. show 能查看指定 secret
 7. copy 能复制并清理剪贴板
-8. vault 文件不包含明文 secret、title、location
-9. 错误主密码无法解锁
+8. 不传 --vault 时自动使用配置文件里的 vault 路径
+9. --password-display masked 能显示 * 但不显示真实密码
+10. vault 文件不包含明文 secret、title、location
+11. 错误主密码无法解锁
 ```
 
-## 16. 学习记录建议
+## 17. 学习记录建议
 
 完成后建议写两篇：
 
@@ -703,7 +876,7 @@ docs/learning/0007-rust-module-api-boundaries.md
 3. 我以后容易忘的点是什么？
 ```
 
-## 17. 一个月结束后的复盘问题
+## 18. 一个月结束后的复盘问题
 
 完成 MVP 后，建议你回答这些问题：
 

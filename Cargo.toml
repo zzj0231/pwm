@@ -17,3 +17,11 @@ serde_json = "1"
 thiserror = "2"
 uuid = { version = "1", features = ["v4", "serde"] }
 clap = { version = "4", features = ["derive"] }
+crossterm = "0.29.0"
+argon2 = "0.5"
+arboard = "3"
+base64 = "0.22"
+chacha20poly1305 = { version = "0.10", features = ["std"] }
+rand_core = { version = "0.6", features = ["getrandom"] }
+rpassword = "7"
+zeroize = "1"

@@ -1,3 +1,12 @@
 {
-  "entries": []
+  "version": 1,
+  "salt": "UUHgBJVx0payeSSYFPsttA==",
+  "nonce": "OZvDfC4DdokG11UEX9H1X0PT6EQK3UA8",
+  "kdf": {
+    "name": "argon2"
+  },
+  "cipher": {
+    "name": "xchacha20poly1305"
+  },
+  "ciphertxt": "CUlOhiKG+sBqGeQzMdBRSDAqM6wuv4RtpW/ZKIfw3pdq7yOAYLPqhKAd9hSFmPKy74LaaGf1i2wqppYbyB95Rcy6A8UwYNM7pwkEwRksoUcA80e6BoADXbT+3Ork262hnZ1kUVo2+FCOKABeewdHUtCXJfwBIcWp1AvYXjQb5LJaP6ZetyG6FdF8MSU2UN6oRobChwe3QiMOIdvk8+jutudP3k2cIhO3ipKLuFQI1wsj6YEUpqUoAJ8bUNXlVliis1jnADANhcNaYYgqC+eA+j6xd4hEs0Fj8+dCkCT3oe6deRVDAOJQg5MqpdmTeKU6dbo22LF4tqXw+wHf0DYiAYhfbp5dZp1JtySg2l2M/98UPs1GjzV4IHTmJTkzkjGN"
 }
