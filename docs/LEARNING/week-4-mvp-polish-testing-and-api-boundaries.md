@@ -398,31 +398,66 @@ crates/pwm-cli/src/config.rs
 
 它只处理 CLI 配置，不放进 `pwm-core`。原因是 vault 文件格式属于核心数据，CLI 配置属于用户入口偏好；未来桌面端可能有自己的设置系统。
 
-建议配置结构：
+实现时有一个小取舍：不要再单独造一个 `PasswordDisplay` enum。密码输入模块里已经有 `PasswordDisplayMode`，它正好代表同一个概念，所以让它同时支持命令行解析和 TOML 序列化即可。
+
+```rust
+use clap::ValueEnum;
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, ValueEnum)]
+#[serde(rename_all = "kebab-case")]
+pub enum PasswordDisplayMode {
+    Visible,
+    Masked,
+    Hidden,
+}
+
+impl PasswordDisplayMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            PasswordDisplayMode::Visible => "visible",
+            PasswordDisplayMode::Masked => "masked",
+            PasswordDisplayMode::Hidden => "hidden",
+        }
+    }
+}
+```
+
+这样 `pwm config set-password-display masked` 和配置文件里的 `password_display = "masked"` 使用同一个类型，后面不会出现“CLI 一套 enum、配置文件一套 enum”的重复维护。
+
+`config.rs` 的职责可以拆成三类：
+
+```text
+1. 定义 CLI 配置数据结构。
+2. 找到、读取、保存用户配置文件。
+3. 把命令行参数和配置文件合并成最终运行参数。
+```
+
+配置结构：
 
 ```rust
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
+use crate::password::PasswordDisplayMode;
+
+pub const DEFAULT_VAULT_PATH: &str = "pwm.vault.json";
+
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub struct CliConfig {
     pub vault_path: Option<PathBuf>,
-    pub password_display: Option<PasswordDisplay>,
-}
-
-#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum PasswordDisplay {
-    Visible,
-    Masked,
-    Hidden,
+    pub password_display: Option<PasswordDisplayMode>,
 }
 ```
 
-建议命令：
+配置命令也放在 `config.rs`，但它仍然是 CLI 层命令，不属于 `pwm-core`：
 
 ```rust
+use clap::Subcommand;
+
+use crate::password::PasswordDisplayMode;
+
 Config {
     #[command(subcommand)]
     command: ConfigCommand,
@@ -434,13 +469,36 @@ enum ConfigCommand {
         path: PathBuf,
     },
     SetPasswordDisplay {
-        display: PasswordDisplay,
+        display: PasswordDisplayMode,
     },
     Show,
 }
 ```
 
-建议把 `Cli` 里的 `vault` 改成可选：
+注意上面的 `Config { ... }` 是加到 `main.rs` 的顶层 `Command` enum 里，不是在 `Cli` 结构体里再新增一个 `command` 字段。`Cli` 里已经有一个统一入口：
+
+```rust
+#[command(subcommand)]
+command: Command,
+```
+
+所以命令层级是：
+
+```text
+Cli
+└── command: Command
+    ├── Init
+    ├── Add
+    ├── List
+    ├── Copy
+    └── Config
+        └── command: ConfigCommand
+            ├── SetVault
+            ├── SetPasswordDisplay
+            └── Show
+```
+
+接着把 `Cli` 里的 `vault` 和 `password_display` 改成可选，并且移除 `default_value`。这是关键点：如果 `--vault` 自带默认值，它永远都是 `Some("pwm.vault.json")`，配置文件里的 `vault_path` 就永远没有机会生效。
 
 ```rust
 #[arg(long)]
@@ -450,16 +508,122 @@ vault: Option<PathBuf>,
 password_display: Option<PasswordDisplayMode>,
 ```
 
-然后在命令分发前解析最终 vault 路径和密码显示模式：
+配置文件路径用 `directories::BaseDirs` 拼出来：
 
 ```rust
-let vault_path = resolve_vault_path(cli.vault.as_ref())?;
-let password_display = resolve_password_display(cli.password_display)?;
+use directories::BaseDirs;
+
+pub fn config_file_path() -> Result<PathBuf, Box<dyn std::error::Error>> {
+    let base_dirs = BaseDirs::new().ok_or("could not determine user config directory")?;
+    Ok(base_dirs.config_dir().join("pwm").join("config.toml"))
+}
+```
+
+读取配置文件时，如果文件不存在，就返回默认空配置：
+
+```rust
+fn load_config_from_path(path: &Path) -> Result<CliConfig, Box<dyn std::error::Error>> {
+    if !path.exists() {
+        return Ok(CliConfig::default());
+    }
+
+    let contents = fs::read_to_string(path)?;
+    Ok(toml::from_str(&contents)?)
+}
+```
+
+保存配置文件时，先创建父目录，再写入 TOML：
+
+```rust
+fn save_config_to_path(
+    config: &CliConfig,
+    path: &Path,
+) -> Result<(), Box<dyn std::error::Error>> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+
+    let contents = toml::to_string_pretty(config)?;
+    fs::write(path, contents)?;
+    Ok(())
+}
+```
+
+最终参数解析函数保持很小：
+
+```rust
+pub fn resolve_vault_path(cli_vault: Option<PathBuf>, config: &CliConfig) -> PathBuf {
+    cli_vault
+        .or_else(|| config.vault_path.clone())
+        .unwrap_or_else(|| PathBuf::from(DEFAULT_VAULT_PATH))
+}
+
+pub fn resolve_password_display(
+    cli_password_display: Option<PasswordDisplayMode>,
+    config: &CliConfig,
+) -> PasswordDisplayMode {
+    cli_password_display
+        .or(config.password_display)
+        .unwrap_or(PasswordDisplayMode::Visible)
+}
+```
+
+然后在 `main.rs` 的命令分发前解析最终 vault 路径和密码显示模式：
+
+```rust
+let cli = Cli::parse();
+let cli_config = config::load_config()?;
+let vault_path = config::resolve_vault_path(cli.vault, &cli_config);
+let password_display = config::resolve_password_display(cli.password_display, &cli_config);
+```
+
+后面的业务命令统一使用 `vault_path`，不要再直接使用 `cli.vault`：
+
+```rust
+Command::List => {
+    let master_password = ask_master_password(password_display)?;
+    let entries = pwm_core::list_entries(&vault_path, &master_password)?;
+
+    for entry in entries {
+        println!("- {}", entry.title);
+    }
+}
+```
+
+`config` 命令本身只修改 CLI 配置文件：
+
+```rust
+fn handle_config_command(
+    command: ConfigCommand,
+    mut cli_config: CliConfig,
+) -> Result<(), Box<dyn std::error::Error>> {
+    match command {
+        ConfigCommand::SetVault { path } => {
+            cli_config.vault_path = Some(path.clone());
+            let config_path = config::save_config(&cli_config)?;
+            println!("Vault path set to {}", path.display());
+            println!("Config saved to {}", config_path.display());
+        }
+        ConfigCommand::SetPasswordDisplay { display } => {
+            cli_config.password_display = Some(display);
+            let config_path = config::save_config(&cli_config)?;
+            println!("Password display set to {}", display.as_str());
+            println!("Config saved to {}", config_path.display());
+        }
+        ConfigCommand::Show => {
+            let config_path = config::config_file_path()?;
+            println!("Config file: {}", config_path.display());
+            // 这里再打印 vault_path 和 password_display
+        }
+    }
+
+    Ok(())
+}
 ```
 
 这个改动的关键不是 TOML 本身，而是建立一个更真实的 CLI 使用体验：工作目录变化时，命令仍然能操作同一个 vault；不同用户也可以选择适合自己的密码输入体验。
 
-配置文件测试可以放在 CLI 层先做轻量测试，重点覆盖：
+这一层的测试不需要碰真实系统配置目录，可以测两个东西：
 
 - `--vault` 优先于配置文件。
 - 配置文件存在时能读取 `vault_path`。
@@ -467,6 +631,18 @@ let password_display = resolve_password_display(cli.password_display)?;
 - `--password-display` 优先于配置文件。
 - 配置文件能读取 `password_display = "masked"`。
 - 配置文件不存在时回退到默认 `visible`。
+
+实践上可以把真正读写文件的底层函数做成接收 `&Path` 的私有函数：
+
+```rust
+fn load_config_from_path(path: &Path) -> Result<CliConfig, Box<dyn std::error::Error>>;
+fn save_config_to_path(
+    config: &CliConfig,
+    path: &Path,
+) -> Result<(), Box<dyn std::error::Error>>;
+```
+
+这样测试可以写到临时目录，不会污染用户真正的 `%APPDATA%` 或 `~/.config`。
 
 ## 9. 第五步：补测试
 

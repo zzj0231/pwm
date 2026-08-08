@@ -25,3 +25,5 @@ chacha20poly1305 = { version = "0.10", features = ["std"] }
 rand_core = { version = "0.6", features = ["getrandom"] }
 rpassword = "7"
 zeroize = "1"
+directories = "5"
+toml = "0.8"

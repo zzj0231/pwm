@@ -1,29 +1,22 @@
+pub mod config;
+pub mod password;
+
 use clap::{Parser, Subcommand, ValueEnum};
-use crossterm::{
-    event::{Event, KeyCode, KeyEventKind, KeyModifiers, read},
-    terminal::{disable_raw_mode, enable_raw_mode},
-};
-use std::{
-    io::{self, Write},
-    path::PathBuf,
-};
+use std::path::PathBuf;
 
-use pwm_core::{
-    Location, PasswordEntry, Secret, init_encrypted_vault, load_encrypted_vault,
-    save_encrypted_vault,
-};
-
-const DEFAULT_VAULT_PATH: &str = "pwm.vault.json";
+use config::{CliConfig, ConfigCommand};
+use password::{PasswordDisplayMode, ask_master_password, ask_new_master_password};
+use pwm_core::Location;
 
 #[derive(Debug, Parser)]
 #[command(name = "pwm")]
 #[command(about = "A local password manager")]
 struct Cli {
-    #[arg(long, default_value = DEFAULT_VAULT_PATH)]
-    vault: PathBuf,
+    #[arg(long)]
+    vault: Option<PathBuf>,
 
-    #[arg(long, value_enum, default_value = "visible")]
-    password_display: PasswordDisplayMode,
+    #[arg(long, value_enum)]
+    password_display: Option<PasswordDisplayMode>,
 
     #[command(subcommand)]
     command: Command,
@@ -62,6 +55,10 @@ enum Command {
         #[arg(long, default_value_t = 30)]
         clear_after: u64,
     },
+    Config {
+        #[command(subcommand)]
+        command: ConfigCommand,
+    },
 }
 
 #[derive(Debug, Clone, ValueEnum)]
@@ -73,145 +70,16 @@ enum LocationKind {
     Other,
 }
 
-#[derive(Debug, Clone, Copy, ValueEnum)]
-enum PasswordDisplayMode {
-    Visible,
-    Masked,
-    Hidden,
-}
-
-#[derive(Debug, Clone, Copy)]
-struct PasswordPromptOptions {
-    display: PasswordDisplayMode,
-    confirm: bool,
-}
-
-impl Default for PasswordPromptOptions {
-    fn default() -> Self {
-        Self {
-            display: PasswordDisplayMode::Visible,
-            confirm: false,
-        }
-    }
-}
-
-fn ask_master_password(display: PasswordDisplayMode) -> Result<String, Box<dyn std::error::Error>> {
-    ask_password(PasswordPromptOptions {
-        display,
-        ..PasswordPromptOptions::default()
-    })
-}
-
-fn ask_new_master_password(
-    display: PasswordDisplayMode,
-) -> Result<String, Box<dyn std::error::Error>> {
-    ask_password(PasswordPromptOptions {
-        display,
-        confirm: true,
-        ..PasswordPromptOptions::default()
-    })
-}
-
-fn ask_password(options: PasswordPromptOptions) -> Result<String, Box<dyn std::error::Error>> {
-    let password = read_password("Master password: ", options.display)?;
-
-    if !options.confirm {
-        return Ok(password);
-    }
-
-    let confirm = read_password("Confirm master password: ", options.display)?;
-
-    if password != confirm {
-        return Err("master passwords do not match".into());
-    }
-
-    Ok(password)
-}
-
-fn read_password(
-    prompt: &str,
-    display: PasswordDisplayMode,
-) -> Result<String, Box<dyn std::error::Error>> {
-    match display {
-        PasswordDisplayMode::Visible => read_visible_password(prompt),
-        PasswordDisplayMode::Masked => read_masked_password(prompt),
-        PasswordDisplayMode::Hidden => Ok(rpassword::prompt_password(prompt)?),
-    }
-}
-
-fn read_visible_password(prompt: &str) -> Result<String, Box<dyn std::error::Error>> {
-    print!("{prompt}");
-    io::stdout().flush()?;
-
-    let mut password = String::new();
-    io::stdin().read_line(&mut password)?;
-
-    Ok(password.trim_end_matches(['\r', '\n']).to_string())
-}
-
-fn read_masked_password(prompt: &str) -> Result<String, Box<dyn std::error::Error>> {
-    print!("{prompt}");
-    io::stdout().flush()?;
-
-    enable_raw_mode()?;
-    let _raw_mode = RawModeGuard;
-
-    let mut password = String::new();
-
-    loop {
-        let Event::Key(event) = read()? else {
-            continue;
-        };
-
-        if event.kind != KeyEventKind::Press {
-            continue;
-        }
-
-        match event.code {
-            KeyCode::Enter => {
-                println!();
-                break;
-            }
-            KeyCode::Char('c') if event.modifiers.contains(KeyModifiers::CONTROL) => {
-                println!();
-                return Err(
-                    io::Error::new(io::ErrorKind::Interrupted, "password input cancelled").into(),
-                );
-            }
-            KeyCode::Char(ch) => {
-                password.push(ch);
-                print!("*");
-                io::stdout().flush()?; // 刷新缓冲区，将 * 显示出来
-            }
-            KeyCode::Backspace => {
-                if password.pop().is_some() {
-                    print!("\x08 \x08");
-                    io::stdout().flush()?;
-                }
-            }
-            _ => {}
-        }
-    }
-
-    Ok(password)
-}
-
-struct RawModeGuard;
-
-impl Drop for RawModeGuard {
-    fn drop(&mut self) {
-        let _ = disable_raw_mode();
-    }
-}
-
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let cli = Cli::parse();
-    let password_display = cli.password_display;
+    let cli_config = config::load_config()?;
+    let vault_path = config::resolve_vault_path(cli.vault, &cli_config);
+    let password_display = config::resolve_password_display(cli.password_display, &cli_config);
 
     match cli.command {
         Command::Init => {
             let master_password = ask_new_master_password(password_display)?;
-            init_encrypted_vault(&cli.vault, &master_password)?;
+            pwm_core::init(&vault_path, &master_password)?;
             println!("Vault initialized successfully");
         }
 
@@ -224,77 +92,104 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             note,
         } => {
             let master_password = ask_master_password(password_display)?;
-            let mut vault = load_encrypted_vault(&cli.vault, &master_password)?;
-            let entry = PasswordEntry::new(
+            pwm_core::add_entry(
+                &vault_path,
+                &master_password,
                 title,
-                Secret::new(secret),
+                secret,
                 vec![to_location(location_kind, location)],
                 tag,
                 note,
-            );
-
-            println!("Added entry: {}", entry.title);
-
-            vault.add_entry(entry);
-            save_encrypted_vault(&cli.vault, &vault, &master_password)?;
+            )?;
         }
 
         Command::List => {
             let master_password = ask_master_password(password_display)?;
-            let vault = load_encrypted_vault(&cli.vault, &master_password)?;
+            let entries = pwm_core::list_entries(&vault_path, &master_password)?;
 
-            for entry in vault.entries() {
+            for entry in entries {
                 println!("- {}", entry.title);
             }
         }
+
         Command::Search { keyword } => {
             let master_password = ask_master_password(password_display)?;
-            let vault = load_encrypted_vault(&cli.vault, &master_password)?;
+            let entries = pwm_core::search_entries(&vault_path, &master_password, &keyword)?;
 
-            for entry in vault.search(&keyword) {
+            for entry in entries {
                 println!("- {}", entry.title);
             }
         }
+
         Command::Match { location } => {
             let master_password = ask_master_password(password_display)?;
-            let vault = load_encrypted_vault(&cli.vault, &master_password)?;
+            let entries = pwm_core::match_entries(&vault_path, &master_password, &location)?;
 
-            for entry in vault.match_location(&location) {
+            for entry in entries {
                 println!("- {}", entry.title);
             }
         }
 
         Command::Show { title } => {
             let password = ask_master_password(password_display)?;
-            let vault = load_encrypted_vault(&cli.vault, &password)?;
+            let entries = pwm_core::search_entries(&vault_path, &password, &title)?;
 
-            let matches = vault.search(&title);
-            if matches.is_empty() {
-                println!("No entry found for title: {}", title);
-                return Ok(());
-            }
-
-            for entry in matches {
-                println!("Title: {}", entry.title);
-                println!("Secret: {}", entry.secret.expose());
-                println!("Tags: {}", entry.tags.join(", "));
+            for entry in entries {
+                println!("- {}", entry.title);
             }
         }
+
         Command::Copy { title, clear_after } => {
             let master_password = ask_master_password(password_display)?;
-            let vault = load_encrypted_vault(&cli.vault, &master_password)?;
-            let matches = vault.search(&title);
-            if matches.is_empty() {
-                println!("No entry found for title: {}", title);
-                return Ok(());
-            }
+            let entry = pwm_core::reveal_secret(&vault_path, &master_password, &title)?;
 
-            let entry = matches[0];
-            copy_secret(&entry.secret.expose(), clear_after)?;
+            copy_secret(&entry.secret, clear_after)?;
+        }
+
+        Command::Config { command } => {
+            handle_config_command(command, cli_config)?;
         }
     }
 
     Ok(())
+}
+
+fn handle_config_command(
+    command: ConfigCommand,
+    mut cli_config: CliConfig,
+) -> Result<(), Box<dyn std::error::Error>> {
+    match command {
+        ConfigCommand::SetVault { path } => {
+            cli_config.vault_path = Some(path.clone());
+            let config_path = config::save_config(&cli_config)?;
+            println!("Vault path set to {}", path.display());
+            println!("Config saved to {}", config_path.display());
+        }
+        ConfigCommand::SetPasswordDisplay { display } => {
+            cli_config.password_display = Some(display);
+            let config_path = config::save_config(&cli_config)?;
+            println!("Password display set to {}", display.as_str());
+            println!("Config saved to {}", config_path.display());
+        }
+        ConfigCommand::Show => {
+            let config_path = config::config_file_path()?;
+            println!("Config file: {}", config_path.display());
+            print_config_value("vault_path", cli_config.vault_path.as_ref());
+            match cli_config.password_display {
+                Some(display) => println!("password_display = {}", display.as_str()),
+                None => println!("password_display = <not set>"),
+            }
+        }
+    }
+
+    Ok(())
+}
+
+fn print_config_value(name: &str, value: Option<&PathBuf>) {
+    match value {
+        Some(path) => println!("{name} = {}", path.display()),
+        None => println!("{name} = <not set>"),
+    }
 }
 
 fn to_location(kind: LocationKind, value: String) -> Location {

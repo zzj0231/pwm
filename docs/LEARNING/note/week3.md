@@ -318,7 +318,17 @@ let cipher = match XChaCha20Poly1305::new_from_slice(&key) {
       chacha(key + nonce + 文件内容) = 加密内容
       解密核心： chacha(key + nonce + 加密内容) = 文件内容
 2. storage 中 init、load、save 方法改造，引入文件加密和解密功能
-3. CLI 交互支持密码显示和隐藏
-4. CLI 交互支持复制密码到剪贴板
+3. CLI 交互命令
+   1. INIT命令：初始化文件
+   2. ADD命令： 添加条目
+   3. LIST命令: 展示所有条目
+   4. SEARCH命令： 根据关键字搜索 (title、location、tags)
+   5. MATCH命令：根据 location 匹配
+   6. Copy 命令： 赋值密码函数
+      目前问题： 缺少删除、编辑指令； 运行每个命令需要密码，解密文件
+4. 与命令行有关的包
+   1. clap
+   2. io
+   3. crossterm
 
 # 我以后容易忘的点是什么？
