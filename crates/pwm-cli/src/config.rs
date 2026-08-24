@@ -15,11 +15,27 @@ pub struct CliConfig {
     pub password_display: Option<PasswordDisplayMode>,
 }
 
+impl CliConfig {
+    pub fn with_defaults() -> Self {
+        Self {
+            vault_path: Some(PathBuf::from(DEFAULT_VAULT_PATH)),
+            password_display: Some(PasswordDisplayMode::Visible),
+        }
+    }
+}
+
 #[derive(Debug, Subcommand)]
 pub enum ConfigCommand {
+    Init,
     SetVault { path: PathBuf },
     SetPasswordDisplay { display: PasswordDisplayMode },
     Show,
+}
+
+#[derive(Debug)]
+pub enum InitConfigResult {
+    Created(PathBuf),
+    AlreadyExists(PathBuf),
 }
 
 pub fn config_file_path() -> Result<PathBuf, Box<dyn std::error::Error>> {
@@ -36,6 +52,11 @@ pub fn save_config(config: &CliConfig) -> Result<PathBuf, Box<dyn std::error::Er
     let path = config_file_path()?;
     save_config_to_path(config, &path)?;
     Ok(path)
+}
+
+pub fn init_config() -> Result<InitConfigResult, Box<dyn std::error::Error>> {
+    let path = config_file_path()?;
+    init_config_at_path(&path)
 }
 
 pub fn resolve_vault_path(cli_vault: Option<PathBuf>, config: &CliConfig) -> PathBuf {
@@ -70,6 +91,15 @@ fn save_config_to_path(config: &CliConfig, path: &Path) -> Result<(), Box<dyn st
     let contents = toml::to_string_pretty(config)?;
     fs::write(path, contents)?;
     Ok(())
+}
+
+fn init_config_at_path(path: &Path) -> Result<InitConfigResult, Box<dyn std::error::Error>> {
+    if path.exists() {
+        return Ok(InitConfigResult::AlreadyExists(path.to_path_buf()));
+    }
+
+    save_config_to_path(&CliConfig::with_defaults(), path)?;
+    Ok(InitConfigResult::Created(path.to_path_buf()))
 }
 
 #[cfg(test)]
@@ -141,6 +171,52 @@ mod tests {
         assert!(matches!(
             loaded.password_display,
             Some(PasswordDisplayMode::Masked)
+        ));
+    }
+
+    #[test]
+    fn init_config_creates_default_config_file() {
+        let path = std::env::temp_dir().join(format!(
+            "pwm-config-test-{}-{}.toml",
+            std::process::id(),
+            "init-creates"
+        ));
+        let _ = fs::remove_file(&path);
+
+        let result = init_config_at_path(&path).expect("init config");
+        let loaded = load_config_from_path(&path).expect("load config");
+        let _ = fs::remove_file(&path);
+
+        assert!(matches!(result, InitConfigResult::Created(_)));
+        assert_eq!(loaded.vault_path, Some(PathBuf::from(DEFAULT_VAULT_PATH)));
+        assert!(matches!(
+            loaded.password_display,
+            Some(PasswordDisplayMode::Visible)
+        ));
+    }
+
+    #[test]
+    fn init_config_does_not_overwrite_existing_config_file() {
+        let path = std::env::temp_dir().join(format!(
+            "pwm-config-test-{}-{}.toml",
+            std::process::id(),
+            "init-preserves"
+        ));
+        let existing = CliConfig {
+            vault_path: Some(PathBuf::from("custom.vault.json")),
+            password_display: Some(PasswordDisplayMode::Hidden),
+        };
+        save_config_to_path(&existing, &path).expect("save existing config");
+
+        let result = init_config_at_path(&path).expect("init config");
+        let loaded = load_config_from_path(&path).expect("load config");
+        let _ = fs::remove_file(&path);
+
+        assert!(matches!(result, InitConfigResult::AlreadyExists(_)));
+        assert_eq!(loaded.vault_path, Some(PathBuf::from("custom.vault.json")));
+        assert!(matches!(
+            loaded.password_display,
+            Some(PasswordDisplayMode::Hidden)
         ));
     }
 }

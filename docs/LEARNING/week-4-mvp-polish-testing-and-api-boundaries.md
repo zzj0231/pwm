@@ -334,6 +334,7 @@ Command::Copy { title, clear_after } => {
 建议行为：
 
 ```text
+pwm config init
 pwm config set-vault D:\private\pwm.vault.json
 pwm config set-password-display masked
 pwm list
@@ -465,6 +466,7 @@ Config {
 
 #[derive(Debug, Subcommand)]
 enum ConfigCommand {
+    Init,
     SetVault {
         path: PathBuf,
     },
@@ -493,6 +495,7 @@ Cli
     ├── Copy
     └── Config
         └── command: ConfigCommand
+            ├── Init
             ├── SetVault
             ├── SetPasswordDisplay
             └── Show
@@ -549,6 +552,33 @@ fn save_config_to_path(
 }
 ```
 
+如果希望用户可以显式创建一份默认配置文件，可以加 `pwm config init`。这个命令应该是非破坏性的：文件不存在时写入默认配置；文件已经存在时只提示，不覆盖。
+
+```rust
+impl CliConfig {
+    pub fn with_defaults() -> Self {
+        Self {
+            vault_path: Some(PathBuf::from(DEFAULT_VAULT_PATH)),
+            password_display: Some(PasswordDisplayMode::Visible),
+        }
+    }
+}
+
+pub enum InitConfigResult {
+    Created(PathBuf),
+    AlreadyExists(PathBuf),
+}
+
+fn init_config_at_path(path: &Path) -> Result<InitConfigResult, Box<dyn std::error::Error>> {
+    if path.exists() {
+        return Ok(InitConfigResult::AlreadyExists(path.to_path_buf()));
+    }
+
+    save_config_to_path(&CliConfig::with_defaults(), path)?;
+    Ok(InitConfigResult::Created(path.to_path_buf()))
+}
+```
+
 最终参数解析函数保持很小：
 
 ```rust
@@ -598,6 +628,14 @@ fn handle_config_command(
     mut cli_config: CliConfig,
 ) -> Result<(), Box<dyn std::error::Error>> {
     match command {
+        ConfigCommand::Init => match config::init_config()? {
+            config::InitConfigResult::Created(path) => {
+                println!("Config initialized at {}", path.display());
+            }
+            config::InitConfigResult::AlreadyExists(path) => {
+                println!("Config already exists at {}", path.display());
+            }
+        },
         ConfigCommand::SetVault { path } => {
             cli_config.vault_path = Some(path.clone());
             let config_path = config::save_config(&cli_config)?;

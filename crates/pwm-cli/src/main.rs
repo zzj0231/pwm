@@ -159,6 +159,14 @@ fn handle_config_command(
     mut cli_config: CliConfig,
 ) -> Result<(), Box<dyn std::error::Error>> {
     match command {
+        ConfigCommand::Init => match config::init_config()? {
+            config::InitConfigResult::Created(path) => {
+                println!("Config initialized at {}", path.display());
+            }
+            config::InitConfigResult::AlreadyExists(path) => {
+                println!("Config already exists at {}", path.display());
+            }
+        },
         ConfigCommand::SetVault { path } => {
             cli_config.vault_path = Some(path.clone());
             let config_path = config::save_config(&cli_config)?;
